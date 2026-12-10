@@ -88,6 +88,11 @@ jobs:
               trusted |= {"CONTRIBUTOR", "NONE"}
           # Collaborators the agent must never pick as reviewers.
           EXCLUDED_REVIEWERS = {"haslingerm", "fauernig"}
+          # Reviewer requests are only made in the main repository. Every repo
+          # shares the same org collaborators, so requesting in a side repo
+          # pings people who do not work on that codebase.
+          MAIN_REPO = "catramisu/catrames"
+          reviewers_enabled = repo.casefold() == MAIN_REPO
 
           def pattern(mention):
               # Whole-token match, so "@catrames" cannot match inside user@catrames.com.
@@ -136,6 +141,8 @@ jobs:
               return [line for line in result.stdout.splitlines() if line.strip()]
 
           def reviewer_candidates():
+              if not reviewers_enabled:
+                  return []
               logins = gh_lines("api", f"repos/{repo}/collaborators", "--jq", ".[].login") or []
               blocked = {login.casefold() for login in EXCLUDED_REVIEWERS}
               author = os.environ.get("PR_AUTHOR", "").casefold()
@@ -169,7 +176,12 @@ jobs:
           def metadata_prompt(missing):
               number = os.environ.get("PR_NUMBER", "")
               candidates = reviewer_candidates()
-              if candidates:
+              if not reviewers_enabled:
+                  reviewer_step = (
+                      "3. Reviewers: skip. Reviewer requests are only made in "
+                      f"{MAIN_REPO}, never in other repositories."
+                  )
+              elif candidates:
                   reviewer_step = (
                       f"3. Reviewers: check `gh pr view {number} --json reviews,reviewRequests`. "
                       "If none are requested or submitted, request one reviewer from this exact list: "
