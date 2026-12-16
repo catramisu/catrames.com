@@ -56,6 +56,7 @@ jobs:
           ISSUE_ASSOCIATION: ${{ github.event.issue.author_association }}
           ISSUE_USER_TYPE: ${{ github.event.issue.user.type }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_DRAFT: ${{ github.event.pull_request.draft }}
           PR_TITLE: ${{ github.event.pull_request.title }}
           PR_BODY: ${{ github.event.pull_request.body }}
           PR_AUTHOR: ${{ github.event.pull_request.user.login }}
@@ -77,6 +78,7 @@ jobs:
           import json
           import os
           import re
+          import secrets
           import subprocess
 
           mentions = [m.strip() for m in os.environ["MENTIONS"].split(",") if m.strip()]
@@ -152,6 +154,10 @@ jobs:
                   if login.casefold() not in blocked and login.casefold() != author
               ]
 
+          def pick_reviewer():
+              candidates = reviewer_candidates()
+              return secrets.choice(candidates) if candidates else None
+
           def missing_metadata():
               number = os.environ.get("PR_NUMBER", "")
               missing = []
@@ -175,19 +181,19 @@ jobs:
 
           def metadata_prompt(missing):
               number = os.environ.get("PR_NUMBER", "")
-              candidates = reviewer_candidates()
+              candidate = pick_reviewer()
               if not reviewers_enabled:
                   reviewer_step = (
                       "3. Reviewers: skip. Reviewer requests are only made in "
                       f"{MAIN_REPO}, never in other repositories."
                   )
-              elif candidates:
+              elif candidate:
                   reviewer_step = (
                       f"3. Reviewers: check `gh pr view {number} --json reviews,reviewRequests`. "
-                      "If none are requested or submitted, request one reviewer from this exact list: "
-                      + ", ".join(candidates)
-                      + f". Never pick {', '.join(sorted(EXCLUDED_REVIEWERS))}. "
-                      f"Use `gh pr edit {number} --add-reviewer <login>`."
+                      "If none are requested or submitted, request this randomly selected reviewer: "
+                      f"{candidate}. Do not choose anyone else. "
+                      f"Never pick {', '.join(sorted(EXCLUDED_REVIEWERS))}. "
+                      f"Use `gh pr edit {number} --add-reviewer {candidate}`."
                   )
               else:
                   reviewer_step = (
@@ -231,7 +237,9 @@ jobs:
               body = os.environ.get("PR_BODY", "") or ""
               association = os.environ.get("PR_ASSOCIATION", "")
               sender_type = os.environ.get("SENDER_TYPE", "")
-              if sender_type == "Bot" or association not in trusted:
+              draft = os.environ.get("PR_DRAFT", "").lower() == "true"
+              # Draft PRs wait for ready_for_review so metadata is not assigned early.
+              if draft or sender_type == "Bot" or association not in trusted:
                   prompt = ""
                   should_run = False
               else:
