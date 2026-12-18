@@ -318,7 +318,7 @@ jobs:
           prompt: ${{ steps.gate.outputs.prompt }}
           mentions: ${{ steps.gate.outputs.mentions }}
           use-github-token: true
-          opencode-version: v1.19.3
+          opencode-version: latest
           timeout-minutes: 20
 
       # Metadata edits must not show up as a comment, so this run skips the
