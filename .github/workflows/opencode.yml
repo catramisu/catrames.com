@@ -305,8 +305,9 @@ jobs:
           git config --local user.email "${slug}[bot]@users.noreply.github.com"
 
       - name: Run agent
+        id: opencode
         if: steps.gate.outputs.should_run == 'true'
-        uses: dceoy/opencode-action@163f9a9cd3d3f497e2847635585419f951371d2f # v0.8.1
+        uses: dceoy/opencode-action@cda16d479232f0998a3046425dc43747f1c4c66e # v1.1.0
         env:
           OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
           GITHUB_TOKEN: ${{ steps.app-token.outputs.token }}
@@ -318,7 +319,7 @@ jobs:
           prompt: ${{ steps.gate.outputs.prompt }}
           mentions: ${{ steps.gate.outputs.mentions }}
           use-github-token: true
-          opencode-version: latest
+          runtime: v2
           timeout-minutes: 20
 
       # Metadata edits must not show up as a comment, so this run skips the
@@ -333,6 +334,7 @@ jobs:
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
           METADATA_PROMPT: ${{ steps.gate.outputs.metadata_prompt }}
         run: |
+          export PATH="${HOME}/.opencode-action/${{ steps.opencode.outputs.runtime }}/.opencode/bin:${PATH}"
           if ! command -v opencode > /dev/null 2>&1; then
             echo "::warning::opencode is not on PATH; skipping metadata backfill."
             exit 0
