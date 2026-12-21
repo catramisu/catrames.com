@@ -220,16 +220,31 @@ jobs:
                   "Work silently: do not summarise, list, or mention what you changed. Nobody reads this output, so keep it empty.",
               ])
 
+          def with_comment_file(prompt):
+              # The v2 runtime runs `opencode run --standalone` and does not post
+              # the final message itself, so the agent writes the comment to a
+              # file that a later workflow step publishes.
+              return "\n".join([
+                  prompt,
+                  "",
+                  f"When finished, write your reply to `{COMMENT_FILE}` relative to the repository root: "
+                  "plain Markdown, the exact comment text only, no wrapper or extra notes. "
+                  "Do not post it yourself; the workflow posts that file as the comment.",
+              ])
+
           def review_prompt():
               return "\n".join([
                   "Write ONE short paragraph (maximum 100 words) reviewing this pull request.",
                   "Voice: a senior engineer doing a Friday-afternoon review of a teammate's code - dry, sarcastic, fond of the author, with good tech jokes. Joke about the code, never the person.",
                   "Ground the joke in one concrete observation from the diff. No headings, no bullet lists, no code blocks, no preamble, no sign-off.",
                   "If the change is genuinely fine, say so briefly instead of inventing problems.",
-                  "This paragraph is the whole comment: it is posted on the pull request as-is.",
+                  f"Write ONLY that paragraph to `{COMMENT_FILE}` relative to the repository root, with no extra text. "
+                  "Do not post it yourself; the workflow posts that file as the pull request comment.",
               ])
 
+          COMMENT_FILE = ".git/catrames-agent-comment.md"
           metadata = ""
+          post_comment = False
           if event == "workflow_dispatch":
               prompt = os.environ.get("DISPATCH_PROMPT", "").strip()
               should_run = bool(prompt)
@@ -247,13 +262,15 @@ jobs:
                   metadata = metadata_prompt(missing) if missing else ""
                   if mentioned(body):
                       # Explicit mentions keep the raw comment as the prompt.
-                      prompt = strip_first_mention(body)
+                      prompt = with_comment_file(strip_first_mention(body))
                       should_run = True
+                      post_comment = True
                   elif missing:
                       # Metadata alone is backfilled silently; the visible
                       # comment is a one-paragraph review instead.
                       prompt = review_prompt()
                       should_run = True
+                      post_comment = True
                   else:
                       prompt = ""
                       should_run = False
@@ -267,15 +284,26 @@ jobs:
               association = os.environ.get(f"{prefix}_ASSOCIATION", "") if prefix else ""
               user_type = os.environ.get(f"{prefix}_USER_TYPE", "") if prefix else ""
               should_run = user_type != "Bot" and association in trusted and mentioned(body)
-              # The action extracts comment prompts itself; issue bodies need stripping here.
-              prompt = strip_first_mention(body) if event == "issues" else ""
-              if event == "issues" and not prompt:
-                  prompt = "Summarize this issue"
+              if event == "pull_request_review_comment":
+                  # The action replies to review-comment threads itself.
+                  prompt = ""
+              elif event == "issue_comment":
+                  prompt = with_comment_file(strip_first_mention(body)) if should_run else ""
+                  post_comment = should_run
+              else:
+                  # The action extracts comment prompts itself; issue bodies need stripping here.
+                  prompt = strip_first_mention(body) if should_run else ""
+                  if should_run and not prompt:
+                      prompt = "Summarize this issue"
+                  if should_run:
+                      prompt = with_comment_file(prompt)
+                      post_comment = True
 
           set_output("should_run", str(should_run).lower())
           set_output("prompt", prompt)
           set_output("has_metadata", str(bool(metadata)).lower())
           set_output("metadata_prompt", metadata)
+          set_output("post_comment", str(post_comment).lower())
           set_output("mentions", ",".join(mentions))
           PY
 
@@ -373,4 +401,42 @@ jobs:
             --model "${{ inputs.model || 'opencode-go/deepseek-v4.1-flash' }}" \
             --agent build \
             "$METADATA_PROMPT"
+
+      # The v2 runtime runs `opencode run --standalone`, which leaves the final
+      # message in the job log instead of posting it. The agent writes the
+      # comment to a file so this step can publish it with the app token.
+      - name: Post agent comment
+        if: steps.gate.outputs.should_run == 'true' && steps.gate.outputs.post_comment == 'true'
+        timeout-minutes: 5
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          EVENT_NAME: ${{ github.event_name }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          ISSUE_NUMBER: ${{ github.event.issue.number }}
+          COMMENT_FILE: .git/catrames-agent-comment.md
+        run: |
+          if [ ! -s "$COMMENT_FILE" ]; then
+            echo "::error::Agent did not write a comment to $COMMENT_FILE."
+            exit 1
+          fi
+          case "$EVENT_NAME" in
+            pull_request)
+              gh pr comment "$PR_NUMBER" --body-file "$COMMENT_FILE"
+              ;;
+            issues)
+              gh issue comment "$ISSUE_NUMBER" --body-file "$COMMENT_FILE"
+              ;;
+            issue_comment)
+              if [ "$(jq -r '.issue.pull_request != null' "$GITHUB_EVENT_PATH")" = "true" ]; then
+                gh pr comment "$ISSUE_NUMBER" --body-file "$COMMENT_FILE"
+              else
+                gh issue comment "$ISSUE_NUMBER" --body-file "$COMMENT_FILE"
+              fi
+              ;;
+            *)
+              echo "::error::Unsupported comment event: $EVENT_NAME"
+              exit 1
+              ;;
+          esac
+          rm -f "$COMMENT_FILE"
 
