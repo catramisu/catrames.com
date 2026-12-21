@@ -37,7 +37,7 @@ concurrency:
 
 jobs:
   agent:
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, catrames]
     # Skip the agent's own comments and metadata edits before a runner is allocated.
     if: ${{ github.event_name == 'workflow_dispatch' || (github.event.comment.user.type != 'Bot' && github.event.sender.type != 'Bot') }}
     steps:
