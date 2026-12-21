@@ -304,10 +304,36 @@ jobs:
           git config --local user.name "${slug}[bot]"
           git config --local user.email "${slug}[bot]@users.noreply.github.com"
 
+      - name: Install latest OpenCode
+        id: opencode-latest
+        if: steps.gate.outputs.should_run == 'true'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version="$(gh api 'repos/anomalyco/opencode/releases?per_page=100' --jq '[.[] | select(.draft == false and .prerelease == false) | .tag_name | select(test("^v2\\.[0-9]+\\.[0-9]+$"))] | first')"
+          version="${version#v}"
+          if [[ -z "${version}" ]]; then
+            echo "::error::Could not resolve the latest OpenCode v2 release."
+            exit 1
+          fi
+          echo "version=${version}" >> "${GITHUB_OUTPUT}"
+          opencode_home="${HOME}/.opencode-action/v2"
+          mkdir -p "${opencode_home}"
+          curl -fsSL https://opencode.ai/v2/install \
+            | HOME="${opencode_home}" bash -s -- --version "${version}" --no-modify-path
+
+      - name: Cache latest OpenCode
+        if: steps.gate.outputs.should_run == 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.opencode-action/v2/.opencode/bin
+          key: opencode-${{ runner.os }}-${{ runner.arch }}-v2-${{ steps.opencode-latest.outputs.version }}
+
       - name: Run agent
         id: opencode
         if: steps.gate.outputs.should_run == 'true'
-        uses: dceoy/opencode-action@cda16d479232f0998a3046425dc43747f1c4c66e # v1.1.0
+        uses: dceoy/opencode-action@main
         env:
           OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
           GITHUB_TOKEN: ${{ steps.app-token.outputs.token }}
@@ -320,6 +346,7 @@ jobs:
           mentions: ${{ steps.gate.outputs.mentions }}
           use-github-token: true
           runtime: v2
+          minimum-release-age: 0s
           timeout-minutes: 20
 
       # Metadata edits must not show up as a comment, so this run skips the
